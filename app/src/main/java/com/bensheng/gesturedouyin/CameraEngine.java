@@ -3,7 +3,6 @@ package com.bensheng.gesturedouyin;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
-import android.graphics.Matrix;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -14,7 +13,9 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.util.Log;
+import android.util.Range;
 import android.util.Size;
 
 import com.google.mediapipe.framework.image.BitmapImageBuilder;
@@ -55,11 +56,18 @@ public class CameraEngine {
     private int reconnectAttempts = 0;
     public volatile int restartCount = 0;       // 自愈重启次数（状态面板显示）
 
+    private volatile long handActiveUntil = 0;  // 最近见过手 -> 到这个时刻前保持高帧率
+    private Range<Integer> fpsRange = null;       // 传感器出帧帧率上限（省电）
+    // 复用缓冲，避免每帧 new 几 MB 对象造成 GC 抖动和发热
+    private byte[] yBytes, uBytes, vBytes;
+    private int[] pixels;
+    private Bitmap outBmp;
+
     public volatile String status = "未启动";
 
     public long lastImageAgeMs() {
         long t = lastImageAt;
-        return t == 0 ? Long.MAX_VALUE : System.currentTimeMillis() - t;
+        return t == 0 ? Long.MAX_VALUE : SystemClock.elapsedRealtime() - t;
     }
 
     public CameraEngine(Context context, GestureDetector detector) {
@@ -73,7 +81,7 @@ public class CameraEngine {
         if (running.get()) return;
         running.set(true);
         reconnectAttempts = 0;
-        lastImageAt = System.currentTimeMillis();
+        lastImageAt = SystemClock.elapsedRealtime();
         thread = new HandlerThread("gesture-cam");
         thread.start();
         handler = new Handler(thread.getLooper());
@@ -89,6 +97,7 @@ public class CameraEngine {
             handler.post(() -> {
                 closeCamera();
                 if (landmarker != null) { landmarker.close(); landmarker = null; }
+                if (outBmp != null) { outBmp.recycle(); outBmp = null; }
             });
             handler.postDelayed(() -> { if (thread != null) thread.quitSafely(); }, 300);
         }
@@ -109,7 +118,7 @@ public class CameraEngine {
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
             if (!running.get() || handler == null) return;
-            long now = System.currentTimeMillis();
+            long now = SystemClock.elapsedRealtime();
             if (busy.get() && busySince > 0 && now - busySince > 3000) {
                 busy.set(false); // 识别卡死兜底
             }
@@ -134,7 +143,7 @@ public class CameraEngine {
         reconnectAttempts++;
         restartCount++;
         status = why + "，自动重连中（第" + restartCount + "次）";
-        lastImageAt = System.currentTimeMillis() + delay; // 重连期间不触发看门狗
+        lastImageAt = SystemClock.elapsedRealtime() + delay; // 重连期间不触发看门狗
         handler.postDelayed(() -> { if (running.get()) openCamera(); }, delay);
     }
 
@@ -168,12 +177,24 @@ public class CameraEngine {
                     frontId = id;
                     Integer so = cc.get(CameraCharacteristics.SENSOR_ORIENTATION);
                     if (so != null) sensorOrientation = so;
+                    Range<Integer>[] ranges = cc.get(
+                            CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+                    fpsRange = null;
+                    if (ranges != null) {
+                        // 上限不超过 24fps 里取最高的；同上限取下限最低的（暗处允许更长曝光）
+                        for (Range<Integer> r : ranges) {
+                            if (r.getUpper() > 24) continue;
+                            if (fpsRange == null || r.getUpper() > fpsRange.getUpper()
+                                    || (r.getUpper().equals(fpsRange.getUpper())
+                                    && r.getLower() < fpsRange.getLower())) fpsRange = r;
+                        }
+                    }
                     android.hardware.camera2.params.StreamConfigurationMap map =
                             cc.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
                     if (map != null) {
                         Size best = null;
                         for (Size s : map.getOutputSizes(ImageFormat.YUV_420_888)) {
-                            if (s.getWidth() <= 800 && s.getHeight() <= 600) {
+                            if (s.getWidth() <= 640 && s.getHeight() <= 480) {
                                 if (best == null || s.getWidth() * s.getHeight()
                                         > best.getWidth() * best.getHeight()) best = s;
                             }
@@ -202,6 +223,9 @@ public class CameraEngine {
                                             b.addTarget(reader.getSurface());
                                             b.set(CaptureRequest.CONTROL_AF_MODE,
                                                     CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+                                            if (fpsRange != null) {
+                                                b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
+                                            }
                                             s.setRepeatingRequest(b.build(), null, handler);
                                             status = "识别中";
                                         } catch (CameraAccessException e) {
@@ -247,25 +271,26 @@ public class CameraEngine {
         try {
             image = r.acquireLatestImage();
             if (image == null) return;
-            long now = System.currentTimeMillis();
+            long now = SystemClock.elapsedRealtime();
             lastImageAt = now;
             reconnectAttempts = 0;
             if (!"识别中".equals(status)) status = "识别中";
-            // 限帧约 20fps，上一帧没处理完就丢帧，宁可漏认不堆积
-            if (now - lastFrameAt < 50 || busy.get() || landmarker == null) return;
+            // 自适应限帧：有手时约 20fps；没手时降到约 9fps 省电。
+            // 上一帧没处理完就丢帧，宁可漏认不堆积
+            long minGap = now < handActiveUntil ? 50 : 110;
+            if (now - lastFrameAt < minGap || busy.get() || landmarker == null) return;
             lastFrameAt = now;
             busy.set(true);
             busySince = now;
-            Bitmap bmp = yuvToBitmap(image);
+            Bitmap upright = yuvToUprightBitmap(image);   // 转换+转正一步完成，复用同一个 Bitmap
             image.close(); image = null;
-            Bitmap upright = rotateUpright(bmp);
-            if (upright != bmp) bmp.recycle();
             MPImage mp = new BitmapImageBuilder(upright).build();
             HandLandmarkerResult result = landmarker.detectForVideo(mp, now);
             List<List<NormalizedLandmark>> hands = result.landmarks();
             if (hands == null || hands.isEmpty()) {
                 detector.onNoHand(now);
             } else {
+                handActiveUntil = now + 1500;
                 List<NormalizedLandmark> lm = hands.get(0);
                 float[][] pts = new float[21][2];
                 for (int i = 0; i < 21 && i < lm.size(); i++) {
@@ -275,7 +300,6 @@ public class CameraEngine {
                 detector.aspect = (float) upright.getWidth() / upright.getHeight();
                 detector.onLandmarks(pts, now);
             }
-            upright.recycle();
         } catch (Exception e) {
             Log.e(TAG, "frame", e);
         } finally {
@@ -284,16 +308,12 @@ public class CameraEngine {
         }
     }
 
-    /** 前置摄像头转正：旋转 sensorOrientation 度（竖屏使用时）。镜像不影响左右对称规则。 */
-    private Bitmap rotateUpright(Bitmap bmp) {
-        int deg = sensorOrientation % 360;
-        if (deg == 0) return bmp;
-        Matrix m = new Matrix();
-        m.postRotate(deg);
-        return Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
-    }
-
-    private Bitmap yuvToBitmap(Image image) {
+    /**
+     * YUV_420_888 -> ARGB，同时按 sensorOrientation 顺时针转正（效果等同原来的
+     * yuvToBitmap + Matrix.postRotate，但不再产生中间 Bitmap，缓冲全部复用）。
+     * 镜像不影响左右对称规则。
+     */
+    private Bitmap yuvToUprightBitmap(Image image) {
         int w = image.getWidth(), h = image.getHeight();
         Image.Plane[] planes = image.getPlanes();
         ByteBuffer yBuf = planes[0].getBuffer();
@@ -302,30 +322,50 @@ public class CameraEngine {
         int yRow = planes[0].getRowStride();
         int uvRow = planes[1].getRowStride();
         int uvPix = planes[1].getPixelStride();
-        byte[] yBytes = new byte[yBuf.remaining()]; yBuf.get(yBytes);
-        byte[] uBytes = new byte[uBuf.remaining()]; uBuf.get(uBytes);
-        byte[] vBytes = new byte[vBuf.remaining()]; vBuf.get(vBytes);
-        int[] pixels = new int[w * h];
+        int ys = yBuf.remaining(), us = uBuf.remaining(), vs = vBuf.remaining();
+        if (yBytes == null || yBytes.length < ys) yBytes = new byte[ys];
+        if (uBytes == null || uBytes.length < us) uBytes = new byte[us];
+        if (vBytes == null || vBytes.length < vs) vBytes = new byte[vs];
+        yBuf.get(yBytes, 0, ys);
+        uBuf.get(uBytes, 0, us);
+        vBuf.get(vBytes, 0, vs);
+        if (pixels == null || pixels.length < w * h) pixels = new int[w * h];
+
+        int deg = ((sensorOrientation % 360) + 360) % 360;
+        int dw = (deg == 90 || deg == 270) ? h : w;
+        int dh = (deg == 90 || deg == 270) ? w : h;
+        int base, colStep, rowStep;   // 目标下标 = base + col*colStep + row*rowStep
+        switch (deg) {
+            case 90:  base = h - 1;         colStep = h;  rowStep = -1; break;
+            case 180: base = w * h - 1;     colStep = -1; rowStep = -w; break;
+            case 270: base = (w - 1) * h;   colStep = -h; rowStep = 1;  break;
+            default:  base = 0;             colStep = 1;  rowStep = w;  break;
+        }
         for (int row = 0; row < h; row++) {
             int yOff = row * yRow;
-            int uvOff = (row / 2) * uvRow;
-            for (int col = 0; col < w; col++) {
-                int y = (yBytes[yOff + col] & 0xFF) - 16;
+            int uvOff = (row >> 1) * uvRow;
+            int dst = base + row * rowStep;
+            for (int col = 0; col < w; col++, dst += colStep) {
+                int y = ((yBytes[yOff + col] & 0xFF) - 16);
                 if (y < 0) y = 0;
-                int uvIdx = uvOff + (col / 2) * uvPix;
+                int uvIdx = uvOff + (col >> 1) * uvPix;
                 int u = (uBytes[uvIdx] & 0xFF) - 128;
                 int v = (vBytes[uvIdx] & 0xFF) - 128;
-                int r = (int) (1.164f * y + 1.596f * v);
-                int g = (int) (1.164f * y - 0.813f * v - 0.391f * u);
-                int b = (int) (1.164f * y + 2.018f * u);
-                r = Math.max(0, Math.min(255, r));
-                g = Math.max(0, Math.min(255, g));
-                b = Math.max(0, Math.min(255, b));
-                pixels[row * w + col] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                int y1192 = 1192 * y;
+                int r = (y1192 + 1634 * v) >> 10;
+                int g = (y1192 - 833 * v - 400 * u) >> 10;
+                int b = (y1192 + 2066 * u) >> 10;
+                r = r < 0 ? 0 : (r > 255 ? 255 : r);
+                g = g < 0 ? 0 : (g > 255 ? 255 : g);
+                b = b < 0 ? 0 : (b > 255 ? 255 : b);
+                pixels[dst] = 0xFF000000 | (r << 16) | (g << 8) | b;
             }
         }
-        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        bmp.setPixels(pixels, 0, w, 0, 0, w, h);
-        return bmp;
+        if (outBmp == null || outBmp.getWidth() != dw || outBmp.getHeight() != dh) {
+            if (outBmp != null) outBmp.recycle();
+            outBmp = Bitmap.createBitmap(dw, dh, Bitmap.Config.ARGB_8888);
+        }
+        outBmp.setPixels(pixels, 0, dw, 0, 0, dw, dh);
+        return outBmp;
     }
 }

@@ -299,7 +299,7 @@ public class MainActivity extends Activity {
         qrLp.topMargin = dp(8);
         qr.setLayoutParams(qrLp);
         donateCard.addView(qr);
-        TextView author = text("作者：王某_WangMou\n手势控制 V11.5 · 全部免费使用", 13, GRAY, false);
+        TextView author = text("作者：王某_WangMou\n手势控制 V12 · 全部免费使用", 13, GRAY, false);
         author.setGravity(Gravity.CENTER);
         author.setLineSpacing(dp(4), 1f);
         author.setPadding(0, dp(14), 0, 0);

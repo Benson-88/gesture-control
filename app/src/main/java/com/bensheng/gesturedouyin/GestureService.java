@@ -46,7 +46,15 @@ public class GestureService extends Service implements GestureDetector.Listener 
         detector = new GestureDetector(this);
         detector.invertY = sp.getBoolean("invertY", false);
         engine = new CameraEngine(this, detector);
-        startForegroundWithNotification();
+        try {
+            startForegroundWithNotification();
+        } catch (Exception e) {
+            // Android 12+/14：后台拉起时不允许启动 camera 类型前台服务，别直接崩
+            android.util.Log.w("GestureService", "startForeground refused", e);
+            userStopped = true;
+            stopSelf();
+            return;
+        }
         updateCamera();
         watchdogHandler.postDelayed(serviceWatchdog, 3000);
     }
@@ -56,6 +64,7 @@ public class GestureService extends Service implements GestureDetector.Listener 
         @Override public void run() {
             if (instance == GestureService.this && !userStopped) {
                 boolean shouldRun = testMode || GestureAccessibilityService.douyinForeground;
+                updateWakeLock(shouldRun);
                 if (shouldRun && engine != null) {
                     if (!engine.isRunning()) engine.start();
                     else if (engine.lastImageAgeMs() > 8000) {
@@ -106,7 +115,7 @@ public class GestureService extends Service implements GestureDetector.Listener 
     }
 
     public synchronized void updateCamera() {
-        if (engine == null) return;
+        if (engine == null || userStopped) return;
         boolean shouldRun = testMode || GestureAccessibilityService.douyinForeground;
         if (shouldRun && !engine.isRunning()) engine.start();
         else if (!shouldRun && engine.isRunning()) engine.stop();
@@ -123,7 +132,7 @@ public class GestureService extends Service implements GestureDetector.Listener 
                             "gesturedouyin:camera");
                     wakeLock.setReferenceCounted(false);
                 }
-                if (!wakeLock.isHeld()) wakeLock.acquire(10 * 60 * 1000L);
+                wakeLock.acquire(10 * 60 * 1000L); // 重复 acquire 会刷新超时，由看门狗每 3 秒续期
             } else if (wakeLock != null && wakeLock.isHeld()) {
                 wakeLock.release();
             }
@@ -135,7 +144,7 @@ public class GestureService extends Service implements GestureDetector.Listener 
     public void onTaskRemoved(Intent rootIntent) {
         if (!userStopped) {
             Intent restart = new Intent(getApplicationContext(), GestureService.class);
-            PendingIntent pi = PendingIntent.getService(this, 3, restart,
+            PendingIntent pi = PendingIntent.getForegroundService(this, 3, restart,
                     PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE);
             AlarmManager am = getSystemService(AlarmManager.class);
             if (am != null) {
