@@ -45,11 +45,11 @@ public class MainActivity extends Activity {
     // 运行状态每行一个指示灯：绿=运行/正常，红=停/未就绪
     private static final int GREEN = Color.parseColor("#2ECC71");
     private static final int RED = Color.parseColor("#E74C3C");
-    private final View[] statusDots = new View[9];
-    private final TextView[] statusVals = new TextView[9];
+    private final View[] statusDots = new View[10];
+    private final TextView[] statusVals = new TextView[10];
     private static final String[] STATUS_LABELS = {
             "摄像头权限", "无障碍服务", "手势服务", "电池白名单",
-            "抖音前台", "测试模式", "摄像头", "当前姿势", "最近触发"};
+            "抖音前台", "测试模式", "摄像头", "当前姿势", "最近触发", "语音控制"};
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences sp;
     private TextView statusLine;
@@ -189,6 +189,7 @@ public class MainActivity extends Activity {
                 {"↓", "拇指朝下", "上一条"},
                 {"♥", "一根食指", "点赞"},
                 {"★", "剪刀手", "收藏"},
+                {"◎", "比 OK", "暂停 / 继续"},
         };
         for (int i = 0; i < rows.length; i++) {
             LinearLayout row = new LinearLayout(this);
@@ -209,6 +210,30 @@ public class MainActivity extends Activity {
             if (i < rows.length - 1) gestureCard.addView(divider());
         }
         root.addView(gestureCard);
+
+        // 功能勾选卡（V13）：每个手势单独开关 + 语音开关，可同时开也可单独用
+        LinearLayout featCard = card(Color.WHITE);
+        featCard.addView(sectionLabel("功能开关"));
+        TextView featTip = text("勾掉的功能不会触发。比如禁掉点赞，比一也不会点赞。"
+                + "语音和手势可以同时开，也可以只开一个。", 13, GRAY, false);
+        featTip.setPadding(0, dp(8), 0, dp(6));
+        featCard.addView(featTip);
+        featCard.addView(featRow("拇指朝上 · 下一条", "feat_next", true));
+        featCard.addView(featRow("拇指朝下 · 上一条", "feat_prev", true));
+        featCard.addView(featRow("一根食指 · 点赞", "feat_like", true));
+        featCard.addView(featRow("剪刀手 · 收藏", "feat_collect", true));
+        featCard.addView(featRow("比 OK · 暂停/继续", "feat_pause", true));
+        featCard.addView(divider());
+        featCard.addView(featRow("语音控制（离线识别）", "feat_voice", false));
+        TextView voiceTip = text("语音词：点赞、取消点赞、收藏、取消收藏、上一条、下一条、"
+                + "向下、向上、下、上、暂停、继续。只在抖音前台监听，本地识别不联网。"
+                + "抖音外放声音可能被误认，戴耳机最稳。", 13, GRAY, false);
+        voiceTip.setLineSpacing(dp(4), 1f);
+        voiceTip.setPadding(0, dp(6), 0, dp(12));
+        featCard.addView(voiceTip);
+        featCard.addView(outlineButton("授予麦克风权限（语音用）", v ->
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 2)));
+        configRoot.addView(featCard);
 
         // 首次设置卡
         LinearLayout setupCard = card(Color.WHITE);
@@ -299,7 +324,7 @@ public class MainActivity extends Activity {
         qrLp.topMargin = dp(8);
         qr.setLayoutParams(qrLp);
         donateCard.addView(qr);
-        TextView author = text("作者：王某_WangMou\n手势控制 V12 · 全部免费使用", 13, GRAY, false);
+        TextView author = text("作者：王某_WangMou\n手势控制 V13 · 全部免费使用", 13, GRAY, false);
         author.setGravity(Gravity.CENTER);
         author.setLineSpacing(dp(4), 1f);
         author.setPadding(0, dp(14), 0, 0);
@@ -451,10 +476,20 @@ public class MainActivity extends Activity {
     }
 
     private void startGestureService() {
-        if (checkSelfPermission(Manifest.permission.CAMERA)
-                != PackageManager.PERMISSION_GRANTED) {
-            Toast.makeText(this, "先授予摄像头权限（下方「首次设置」）", Toast.LENGTH_SHORT).show();
+        boolean camOk = checkSelfPermission(Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean voiceOnly = sp.getBoolean("feat_voice", false)
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!camOk && !voiceOnly) {
+            Toast.makeText(this, "先授予摄像头权限（配置页「首次设置」）", Toast.LENGTH_SHORT).show();
             return;
+        }
+        if (sp.getBoolean("feat_voice", false)
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "语音开着但没麦克风权限，语音不会生效",
+                    Toast.LENGTH_LONG).show();
         }
         Intent i = new Intent(this, GestureService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i);
@@ -524,6 +559,27 @@ public class MainActivity extends Activity {
         }
         openAppDetails();
         Toast.makeText(this, "在应用信息里找耗电管理 → 允许后台运行", Toast.LENGTH_LONG).show();
+    }
+
+    private CheckBox featRow(String label, String key, boolean def) {
+        CheckBox cb = new CheckBox(this);
+        cb.setText(label);
+        cb.setTextSize(15);
+        cb.setTextColor(BLACK);
+        cb.setPadding(0, dp(7), 0, dp(7));
+        cb.setChecked(sp.getBoolean(key, def));
+        cb.setOnCheckedChangeListener((b, checked) -> {
+            sp.edit().putBoolean(key, checked).apply();
+            if ("feat_voice".equals(key) && checked
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 2);
+                Toast.makeText(this, "语音需要麦克风权限，授予后才生效",
+                        Toast.LENGTH_LONG).show();
+            }
+            if (GestureService.instance != null) GestureService.instance.refresh();
+        });
+        return cb;
     }
 
     private LinearLayout tuneRow(String label, String key) {
@@ -673,6 +729,11 @@ public class MainActivity extends Activity {
                     : "服务未启动");
             setStatus(8, !"—".equals(GestureService.lastAction),
                     GestureService.lastAction);
+            boolean voiceOn = sp.getBoolean("feat_voice", false);
+            String voiceState = !voiceOn ? "关"
+                    : svc && GestureService.instance.voice() != null
+                    ? GestureService.instance.voice().status : "开（服务未启动）";
+            setStatus(9, voiceOn && "监听中".equals(voiceState), voiceState);
             handler.postDelayed(this, 400);
         }
     };

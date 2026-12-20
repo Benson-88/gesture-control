@@ -87,6 +87,7 @@ public class GestureAccessibilityService extends AccessibilityService {
             case PREV: swipe(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.75f, 250); break;
             case LIKE: tap(w * 0.92f, h * likeY); break;
             case COLLECT: tap(w * 0.92f, h * collectY); break;
+            case PAUSE: tap(w * 0.5f, h * 0.5f); break; // OK/语音暂停继续：点屏幕中央
         }
     }
 

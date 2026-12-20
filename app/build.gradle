@@ -7,8 +7,8 @@ android {
         applicationId 'com.bensheng.gesturedouyin'
         minSdk 26
         targetSdk 34
-        versionCode 14
-        versionName '12.0'
+        versionCode 15
+        versionName '13.0'
         ndk { abiFilters 'arm64-v8a' }
     }
     buildTypes { release { minifyEnabled false } }
@@ -21,6 +21,7 @@ android {
 
 dependencies {
     implementation 'com.google.mediapipe:tasks-vision:0.10.14'
+    implementation 'com.alphacephei:vosk-android:0.3.47'
     implementation 'dev.rikka.shizuku:api:13.1.5'
     implementation 'dev.rikka.shizuku:provider:13.1.5'
 }

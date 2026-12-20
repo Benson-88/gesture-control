@@ -1,7 +1,7 @@
 package com.bensheng.gesturedouyin;
 
 /**
- * 手势判定（V6，针对右手优化）：
+ * 手势判定（V6，针对实测手型优化）：
  * 拇指朝上 = 下一条，拇指朝下 = 上一条，
  * 一根食指 = 点赞，剪刀手 = 收藏。左右手都行。
  *
@@ -22,7 +22,7 @@ package com.bensheng.gesturedouyin;
  */
 public class GestureDetector {
 
-    public enum Action { NEXT, PREV, LIKE, COLLECT }
+    public enum Action { NEXT, PREV, LIKE, COLLECT, PAUSE }
 
     public interface Listener { void onAction(Action a); }
 
@@ -123,6 +123,8 @@ public class GestureDetector {
         boolean midBent = bent(p, 9, 10, 12);
         boolean ringBent = bent(p, 13, 14, 16);
         boolean pinkyBent = bent(p, 17, 18, 20);
+        boolean ringExt = extended(p, 13, 14, 16);
+        boolean pinkyExt = extended(p, 17, 18, 20);
         boolean fourBent = idxBent && midBent && ringBent && pinkyBent;
 
         // 拇指方向：拇指根(2)->拇指尖(4) 向量的 y 分量归一化（x 已校正）
@@ -134,7 +136,12 @@ public class GestureDetector {
         double thumbSep = dist(p, 4, 9) / handLen;
 
         Action pose = null;
-        if (idxExt && midExt && ringBent && pinkyBent
+        // OK 手势（V13，训练图：拇指食指成圈、其余三指伸直，左右手正反面都行）
+        // 拇指尖与食指尖相触成圈，中指/无名指/小指伸直，与其他手势天然区分，先判。
+        if (midExt && ringExt && pinkyExt && idxBent
+                && dist(p, 4, 8) < 0.38 * handLen) {
+            pose = Action.PAUSE; // 比 OK = 暂停/继续（点屏幕中央）
+        } else if (idxExt && midExt && ringBent && pinkyBent
                 && dist(p, 8, 12) > 0.18 * handLen && nvy < -0.2) {
             pose = Action.COLLECT; // 剪刀手（先判，中指伸直与食指手势天然区分；拇指压指不查）
         } else if (idxExt && midBent && ringBent && pinkyBent
@@ -151,7 +158,8 @@ public class GestureDetector {
         debugPose = pose == null ? "无手势"
                 : pose == Action.NEXT ? "拇指朝上"
                 : pose == Action.PREV ? "拇指朝下"
-                : pose == Action.LIKE ? "一根食指" : "剪刀手";
+                : pose == Action.LIKE ? "一根食指"
+                : pose == Action.PAUSE ? "OK手势" : "剪刀手";
         update(pose, now);
     }
 

@@ -21,13 +21,14 @@ import android.os.Vibrator;
  * 前台服务（camera 类型）：保活 + 合法在后台用摄像头。
  * 摄像头只在抖音前台（或测试模式）时打开，离开抖音自动关。
  */
-public class GestureService extends Service implements GestureDetector.Listener {
+public class GestureService extends Service implements GestureDetector.Listener, VoiceEngine.Listener {
 
     public static volatile GestureService instance;
     public static volatile boolean testMode = false;
     public static volatile String lastAction = "—";
 
     private CameraEngine engine;
+    private VoiceEngine voice;
     private GestureDetector detector;
     private PowerManager.WakeLock wakeLock;
     private final Handler watchdogHandler = new Handler(android.os.Looper.getMainLooper());
@@ -46,6 +47,7 @@ public class GestureService extends Service implements GestureDetector.Listener 
         detector = new GestureDetector(this);
         detector.invertY = sp.getBoolean("invertY", false);
         engine = new CameraEngine(this, detector);
+        voice = new VoiceEngine(this, this);
         try {
             startForegroundWithNotification();
         } catch (Exception e) {
@@ -63,8 +65,9 @@ public class GestureService extends Service implements GestureDetector.Listener 
     private final Runnable serviceWatchdog = new Runnable() {
         @Override public void run() {
             if (instance == GestureService.this && !userStopped) {
-                boolean shouldRun = testMode || GestureAccessibilityService.douyinForeground;
-                updateWakeLock(shouldRun);
+                boolean shouldRun = (testMode || GestureAccessibilityService.douyinForeground)
+                        && anyGestureEnabled();
+                updateWakeLock(shouldRun || (voice != null && voice.isRunning()));
                 if (shouldRun && engine != null) {
                     if (!engine.isRunning()) engine.start();
                     else if (engine.lastImageAgeMs() > 8000) {
@@ -97,7 +100,17 @@ public class GestureService extends Service implements GestureDetector.Listener 
                 .setOngoing(true)
                 .build();
         if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
+            int types = 0;
+            if (checkSelfPermission(android.Manifest.permission.CAMERA)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+            }
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
+            if (types == 0) types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+            startForeground(1, n, types);
         } else {
             startForeground(1, n);
         }
@@ -114,12 +127,39 @@ public class GestureService extends Service implements GestureDetector.Listener 
         return START_STICKY;
     }
 
+    /** 功能勾选（V13）：每个手势单独开关，语音单独开关，状态持久保存。 */
+    public static boolean featEnabled(android.content.Context ctx, String key, boolean def) {
+        return ctx.getSharedPreferences("cfg", MODE_PRIVATE).getBoolean(key, def);
+    }
+
+    public boolean anyGestureEnabled() {
+        return featEnabled(this, "feat_next", true) || featEnabled(this, "feat_prev", true)
+                || featEnabled(this, "feat_like", true)
+                || featEnabled(this, "feat_collect", true)
+                || featEnabled(this, "feat_pause", true);
+    }
+
+    public boolean voiceEnabled() { return featEnabled(this, "feat_voice", false); }
+
+    public VoiceEngine voice() { return voice; }
+
+    /** 开关变化后调用：按勾选状态启停摄像头与语音监听。 */
+    public synchronized void refresh() { updateCamera(); }
+
     public synchronized void updateCamera() {
         if (engine == null || userStopped) return;
         boolean shouldRun = testMode || GestureAccessibilityService.douyinForeground;
-        if (shouldRun && !engine.isRunning()) engine.start();
-        else if (!shouldRun && engine.isRunning()) engine.stop();
-        updateWakeLock(shouldRun);
+        boolean camRun = shouldRun && anyGestureEnabled();
+        if (camRun && !engine.isRunning()) engine.start();
+        else if (!camRun && engine.isRunning()) engine.stop();
+        boolean micOk = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        boolean voiceRun = shouldRun && voiceEnabled() && micOk;
+        if (voice != null) {
+            if (voiceRun && !voice.isRunning()) voice.start();
+            else if (!voiceRun && voice.isRunning()) voice.stop();
+        }
+        updateWakeLock(camRun || voiceRun);
     }
 
     /** 识别期间持部分唤醒锁，防息屏/Doze 把摄像头管线冻住；离开抖音即释放。 */
@@ -158,10 +198,37 @@ public class GestureService extends Service implements GestureDetector.Listener 
     public GestureDetector detector() { return detector; }
     public CameraEngine engine() { return engine; }
 
+    private boolean gestureActionEnabled(GestureDetector.Action a) {
+        switch (a) {
+            case NEXT: return featEnabled(this, "feat_next", true);
+            case PREV: return featEnabled(this, "feat_prev", true);
+            case LIKE: return featEnabled(this, "feat_like", true);
+            case COLLECT: return featEnabled(this, "feat_collect", true);
+            case PAUSE: return featEnabled(this, "feat_pause", true);
+            default: return true;
+        }
+    }
+
     @Override
     public void onAction(GestureDetector.Action action) {
-        lastAction = action.name() + " " + new java.text.SimpleDateFormat("HH:mm:ss",
-                java.util.Locale.CHINA).format(new java.util.Date());
+        // 功能勾选：被禁用的手势直接忽略（如禁点赞，比一不点赞）
+        if (!gestureActionEnabled(action)) return;
+        performAction(action);
+    }
+
+    @Override
+    public void onVoiceAction(GestureDetector.Action action, String word) {
+        // 语音独立开关：手势被禁不影响语音说同一动作
+        if (!voiceEnabled()) return;
+        lastAction = "语音「" + word + "」";
+        performAction(action);
+    }
+
+    private void performAction(GestureDetector.Action action) {
+        if (!lastAction.startsWith("语音")) {
+            lastAction = action.name() + " " + new java.text.SimpleDateFormat("HH:mm:ss",
+                    java.util.Locale.CHINA).format(new java.util.Date());
+        }
         GestureAccessibilityService acc = GestureAccessibilityService.instance;
         if (acc != null && (GestureAccessibilityService.douyinForeground)) {
             acc.perform(action);
@@ -182,6 +249,7 @@ public class GestureService extends Service implements GestureDetector.Listener 
         watchdogHandler.removeCallbacks(serviceWatchdog);
         updateWakeLock(false);
         if (engine != null) engine.stop();
+        if (voice != null) voice.stop();
         instance = null;
         super.onDestroy();
     }
