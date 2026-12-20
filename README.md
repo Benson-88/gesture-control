@@ -2,7 +2,7 @@
 
 洗澡手湿、双手没空时，用前置摄像头识别手势，隔空刷抖音。全部免费、开源。
 
-作者：王某_WangMou · 当前版本 V13
+作者：王某_WangMou · 当前版本 V13.5
 
 ## 手势
 
@@ -16,11 +16,9 @@
 
 每个手势保持约 0.3 秒触发。只在抖音前台时开摄像头识别，离开自动停。
 
-## 功能开关与语音控制（V13）
+## 功能开关（V13）
 
-配置页「功能开关」里每个手势可单独勾选启用/禁用（如禁掉点赞，比一也不会点赞），开关状态持久保存。
-
-语音控制也是一个勾选项，可与手势同时启用，也可单独使用（只开语音时不开摄像头）。离线识别（Vosk 中文小模型，本地运算），语音词：点赞、取消点赞、收藏、取消收藏、上一条、下一条、向下、向上、下、上、暂停、继续。取消点赞/取消收藏即再点同一按钮。只在抖音前台监听，离开自动停；抖音外放声音可能被麦克风误认，戴耳机最稳。
+配置页「功能开关」里每个手势可单独勾选启用/禁用（如禁掉点赞，比一也不会点赞），开关状态持久保存，改完即时生效。
 
 ## 界面
 
@@ -28,7 +26,6 @@
 
 ## 权限说明
 
-- **麦克风（可选）**：开启语音控制时才用，离线识别命令词，不保存、不上传录音。
 - **摄像头**：前置摄像头识别手势。画面只在本机内存里处理，不保存、不上传。
 - **无障碍服务**：只用来判断抖音是否在前台，并模拟上下滑动、点赞、收藏点击。配置里 `canRetrieveWindowContent=false`，**不读取屏幕内容**，不读消息、不读账号信息。
 - **前台服务 / 通知**：识别服务运行时显示常驻通知，让你随时知道它在工作、可以停掉。
@@ -67,13 +64,15 @@
 
 https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
 
-语音模型同样不进仓库，构建前下载 Vosk 中文小模型 https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip ，解压后把 `am/`、`graph/`、`ivector/`、`conf/` 放到 `app/src/main/assets/model-cn/`，并在该目录放一个 `uuid` 文本文件（内容任意，用于判断是否需要重新解包）。
-
 然后用 Android Studio 打开或 `./gradlew assembleDebug`（需自行生成 Gradle Wrapper）。
 
 注：仓库里的打赏二维码和图标为占位矢量图，正式 APK 中的收款码未随源码公开。
 
 ## 更新日志
+
+### V13.5（2026-12-20）
+- 去除语音控制：移除离线语音识别、语音模型与麦克风权限，APK 体积回到约 13MB。
+- 保留功能勾选与 OK 手势暂停/继续，原手势映射不变。
 
 ### V13（2026-12-20）
 - 功能勾选：每个手势可单独开关（如禁点赞），状态持久保存。
@@ -96,4 +95,4 @@ https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/
 
 [MIT License](LICENSE) © 2026 王某_WangMou
 
-第三方组件：MediaPipe（Apache-2.0）、Shizuku API（Apache-2.0）、Vosk（Apache-2.0，含中文小模型）。
+第三方组件：MediaPipe（Apache-2.0）、Shizuku API（Apache-2.0）。

@@ -21,14 +21,13 @@ import android.os.Vibrator;
  * 前台服务（camera 类型）：保活 + 合法在后台用摄像头。
  * 摄像头只在抖音前台（或测试模式）时打开，离开抖音自动关。
  */
-public class GestureService extends Service implements GestureDetector.Listener, VoiceEngine.Listener {
+public class GestureService extends Service implements GestureDetector.Listener {
 
     public static volatile GestureService instance;
     public static volatile boolean testMode = false;
     public static volatile String lastAction = "—";
 
     private CameraEngine engine;
-    private VoiceEngine voice;
     private GestureDetector detector;
     private PowerManager.WakeLock wakeLock;
     private final Handler watchdogHandler = new Handler(android.os.Looper.getMainLooper());
@@ -47,7 +46,6 @@ public class GestureService extends Service implements GestureDetector.Listener,
         detector = new GestureDetector(this);
         detector.invertY = sp.getBoolean("invertY", false);
         engine = new CameraEngine(this, detector);
-        voice = new VoiceEngine(this, this);
         try {
             startForegroundWithNotification();
         } catch (Exception e) {
@@ -67,7 +65,7 @@ public class GestureService extends Service implements GestureDetector.Listener,
             if (instance == GestureService.this && !userStopped) {
                 boolean shouldRun = (testMode || GestureAccessibilityService.douyinForeground)
                         && anyGestureEnabled();
-                updateWakeLock(shouldRun || (voice != null && voice.isRunning()));
+                updateWakeLock(shouldRun);
                 if (shouldRun && engine != null) {
                     if (!engine.isRunning()) engine.start();
                     else if (engine.lastImageAgeMs() > 8000) {
@@ -105,10 +103,6 @@ public class GestureService extends Service implements GestureDetector.Listener,
                     == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
             }
-            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
-                    == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-            }
             if (types == 0) types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
             startForeground(1, n, types);
         } else {
@@ -127,7 +121,7 @@ public class GestureService extends Service implements GestureDetector.Listener,
         return START_STICKY;
     }
 
-    /** 功能勾选（V13）：每个手势单独开关，语音单独开关，状态持久保存。 */
+    /** 功能勾选：每个手势单独开关，状态持久保存。 */
     public static boolean featEnabled(android.content.Context ctx, String key, boolean def) {
         return ctx.getSharedPreferences("cfg", MODE_PRIVATE).getBoolean(key, def);
     }
@@ -139,11 +133,7 @@ public class GestureService extends Service implements GestureDetector.Listener,
                 || featEnabled(this, "feat_pause", true);
     }
 
-    public boolean voiceEnabled() { return featEnabled(this, "feat_voice", false); }
-
-    public VoiceEngine voice() { return voice; }
-
-    /** 开关变化后调用：按勾选状态启停摄像头与语音监听。 */
+    /** 开关变化后调用：按勾选状态启停摄像头。 */
     public synchronized void refresh() { updateCamera(); }
 
     public synchronized void updateCamera() {
@@ -152,14 +142,7 @@ public class GestureService extends Service implements GestureDetector.Listener,
         boolean camRun = shouldRun && anyGestureEnabled();
         if (camRun && !engine.isRunning()) engine.start();
         else if (!camRun && engine.isRunning()) engine.stop();
-        boolean micOk = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
-                == android.content.pm.PackageManager.PERMISSION_GRANTED;
-        boolean voiceRun = shouldRun && voiceEnabled() && micOk;
-        if (voice != null) {
-            if (voiceRun && !voice.isRunning()) voice.start();
-            else if (!voiceRun && voice.isRunning()) voice.stop();
-        }
-        updateWakeLock(camRun || voiceRun);
+        updateWakeLock(camRun);
     }
 
     /** 识别期间持部分唤醒锁，防息屏/Doze 把摄像头管线冻住；离开抖音即释放。 */
@@ -216,19 +199,9 @@ public class GestureService extends Service implements GestureDetector.Listener,
         performAction(action);
     }
 
-    @Override
-    public void onVoiceAction(GestureDetector.Action action, String word) {
-        // 语音独立开关：手势被禁不影响语音说同一动作
-        if (!voiceEnabled()) return;
-        lastAction = "语音「" + word + "」";
-        performAction(action);
-    }
-
     private void performAction(GestureDetector.Action action) {
-        if (!lastAction.startsWith("语音")) {
-            lastAction = action.name() + " " + new java.text.SimpleDateFormat("HH:mm:ss",
-                    java.util.Locale.CHINA).format(new java.util.Date());
-        }
+        lastAction = action.name() + " " + new java.text.SimpleDateFormat("HH:mm:ss",
+                java.util.Locale.CHINA).format(new java.util.Date());
         GestureAccessibilityService acc = GestureAccessibilityService.instance;
         if (acc != null && (GestureAccessibilityService.douyinForeground)) {
             acc.perform(action);
@@ -249,7 +222,6 @@ public class GestureService extends Service implements GestureDetector.Listener,
         watchdogHandler.removeCallbacks(serviceWatchdog);
         updateWakeLock(false);
         if (engine != null) engine.stop();
-        if (voice != null) voice.stop();
         instance = null;
         super.onDestroy();
     }
