@@ -1,0 +1,7 @@
+*.apk
+local.properties
+.gradle/
+build/
+app/build/
+*.keystore
+app/src/main/assets/hand_landmarker.task

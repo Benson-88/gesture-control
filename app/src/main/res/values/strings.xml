@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">手势控制</string>
+    <string name="accessibility_desc">只用来判断抖音是否在前台，并模拟上下滑动、点赞、收藏点击。不读取屏幕内容。</string>
+</resources>
